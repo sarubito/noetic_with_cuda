@@ -97,6 +97,8 @@ USER ${USERNAME}
 
 # PATHに ~/.local/bin を追加 (pip installでインストールされるスクリプト用)
 ENV PATH="/home/${USERNAME}/.local/bin:${PATH}"
+ENV PATH="/usr/local/cuda/bin:$PATH"
+ENV LD_LIBRARY_PATH="/usr/local/cuda/lib64:$LD_LIBRARY_PATH"
 
 # CUDA ToolKit
 # RUN wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-ubuntu2204.pin
@@ -112,4 +114,4 @@ RUN git clone https://github.com/graphdeco-inria/gaussian-splatting --recursive
 RUN python3 -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
 
 RUN echo "source /opt/ros/${ROS_VERSION}/setup.bash" >> /home/${USERNAME}/.bashrc
-RUN echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> /home/${USERNAME}/.bashrc
+RUN echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> /home/${USERNAME}/.bashr
