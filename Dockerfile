@@ -1,16 +1,18 @@
-FROM nvidia/cuda:11.2.0-cudnn8-devel-ubuntu20.04
+FROM nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04
 
-ARG CUDA_VERSION=cuda-11.2
-ARG ROS_VERSION=noetic
+ARG CUDA_VERSION=cuda-11.8
+ARG ROS_VERSION=humble
 ARG PYTHON_VERSION=python3
 ARG TZ=Asia/Tokyo
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV TZ ${TZ}
+ENV TZ=${TZ}
+ENV TERM=xterm-256color
 
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=all
 
+RUN groupadd -g 992 render || true
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 RUN apt update -y \
@@ -48,61 +50,66 @@ ENV PATH="/usr/local/${CUDA_VERSION}/bin:${PATH}"
 ENV LD_LIBRARY_PATH="/usr/local/${CUDA_VERSION}/lib64:$LD_LIBRARY_PATH"
 
 ## Install ROS #################
-ENV APT_KEY_DONT_WARN_ON_DANGEROUS_USAGE=1
-RUN sh -c 'echo "deb http://packages.ros.org/ros/ubuntu $(lsb_release -sc) main" > /etc/apt/sources.list.d/ros-latest.list'
-RUN curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add -
+RUN apt update -y && apt install -y locales curl software-properties-common
+RUN locale-gen en_US en_US.UTF-8
+RUN update-locale LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
+ENV LANG=en_US.UTF-8
 
-SHELL ["/bin/bash", "-c"] 
-RUN apt update -y \
-    && apt install -y --no-install-recommends \
-    ros-${ROS_VERSION}-desktop-full \
-    ros-${ROS_VERSION}-image-* \
-    ros-${ROS_VERSION}-vision-msgs \
-    ros-${ROS_VERSION}-libuvc-camera \
-    ros-${ROS_VERSION}-camera-calibration \
-    ros-${ROS_VERSION}-ddynamic-reconfigure \
-    ${PYTHON_VERSION}-rosdep \
-    ${PYTHON_VERSION}-rosinstall \
-    ${PYTHON_VERSION}-rosinstall-generator \
-    ${PYTHON_VERSION}-wstool \
-    && rm -rf /var/lib/apt/lists/*
+RUN add-apt-repository universe
 
-RUN apt-get update && \
-    cd /opt/ros/${ROS_VERSION}/share/ros && \
-    rosdep init && \
-    rosdep update && \
-    rm -rf /var/lib/apt/lists/*
+# 変数定義からインストールまでを1つのRUNで繋ぐ
+RUN export ROS_APT_SOURCE_VERSION=$(curl -s https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest | grep -F "tag_name" | awk -F'"' '{print $4}') && \
+    curl -fL -o /tmp/ros2-apt-source.deb "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ROS_APT_SOURCE_VERSION}/ros2-apt-source_${ROS_APT_SOURCE_VERSION}.$(. /etc/os-release && echo ${UBUNTU_CODENAME:-${VERSION_CODENAME}})_all.deb" && \
+    dpkg -i /tmp/ros2-apt-source.deb
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-    python3-catkin-tools
+RUN apt update -y && apt install -y ros-${ROS_VERSION}-desktop
 
-RUN echo "source /opt/ros/${ROS_VERSION}/setup.bash" >> ~/.bashrc
-###############################
+################################
 
-RUN apt-get update -y \
-    && apt-get install -y --no-install-recommends \
-    usbutils
+RUN apt-get update -y && apt-get install -y sudo
 
-RUN apt update -y \
-    && apt upgrade -y \
-    && apt install -y --no-install-recommends \
-    software-properties-common \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+ARG USERNAME=ubuntu
+ARG USER_UID=1000
+ARG USER_GID=$USER_UID
 
-RUN pip3 install rospkg
-RUN pip3 uninstall -y  pillow
-RUN pip3 install pillow
-RUN pip3 install empy
+# /etc/sudoers.d/ の下にユーザー名のファイルを作り、適切な権限(0440)を付与する（推奨される安全な方法）
+RUN echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME} \
+    && chmod 0440 /etc/sudoers.d/${USERNAME}
+
+RUN groupadd --gid ${USER_GID} ${USERNAME} \
+    && useradd --uid ${USER_UID} --gid $USER_GID -m -s /bin/bash ${USERNAME}
+
+RUN chown -R ${USERNAME}:${USERNAME} /home/${USERNAME}
+
+# 3. プロンプトに色を付ける設定 (ユーザー名が緑色、パスが青色になります)
+# .bashrc に PS1 環境変数を追記してプロンプトのフォーマットと色を上書きします
+RUN echo 'export PS1="\[\e[01;32m\]\u@\h\[\e[00m\]:\[\e[01;34m\]\w\[\e[00m\]\$ "' >> /home/${USERNAME}/.bashrc
 
 #WORKDIRはcdのような感じ
-WORKDIR /root/cmake
-RUN wget https://github.com/Kitware/CMake/releases/download/v3.21.4/cmake-3.21.4.tar.gz
-RUN tar -xvf cmake-3.21.4.tar.gz && rm -f cmake-3.21.4.tar.gz
-WORKDIR /root/cmake/cmake-3.21.4
-RUN bash bootstrap && make && make install
+WORKDIR /home/${USERNAME}
+# 4. コンテナ起動時のデフォルトユーザーを切り替え
+USER ${USERNAME}
 
-## Setting working directry
-RUN echo "source /opt/ros/${ROS_VERSION}/setup.bash" >> ~/.bashrc
-WORKDIR /root/WORKDIR
+# RUN wget https://github.com/Kitware/CMake/releases/download/v3.21.4/cmake-3.21.4.tar.gz
+# RUN tar -xvf cmake-3.21.4.tar.gz && rm -f cmake-3.21.4.tar.gz
+# WORKDIR /home/${USERNAME}/cmake-3.21.4
+# RUN bash bootstrap && make && make install
+
+# PATHに ~/.local/bin を追加 (pip installでインストールされるスクリプト用)
+ENV PATH="/home/${USERNAME}/.local/bin:${PATH}"
+
+# CUDA ToolKit
+# RUN wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-ubuntu2204.pin
+# RUN mv cuda-ubuntu2204.pin /etc/apt/preferences.d/cuda-repository-pin-600
+# RUN wget https://developer.download.nvidia.com/compute/cuda/11.8.0/local_installers/cuda-repo-ubuntu2204-11-8-local_11.8.0-520.61.05-1_amd64.deb
+# RUN dpkg -i cuda-repo-ubuntu2204-11-8-local_11.8.0-520.61.05-1_amd64.deb
+# RUN cp /var/cuda-repo-ubuntu2204-11-8-local/cuda-*-keyring.gpg /usr/share/keyrings/
+# RUN apt-get update -y
+# RUN apt-get -y install cuda
+
+# Gaussian Splatting
+RUN git clone https://github.com/graphdeco-inria/gaussian-splatting --recursive
+RUN python3 -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+
+RUN echo "source /opt/ros/${ROS_VERSION}/setup.bash" >> /home/${USERNAME}/.bashrc
+RUN echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> /home/${USERNAME}/.bashrc

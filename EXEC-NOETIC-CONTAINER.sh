@@ -1,3 +1,3 @@
 #!/bin/bash
 xhost +
-docker exec -it noetic_cuda /bin/bash
+docker exec -it humble_cuda /bin/bash
